@@ -1,0 +1,101 @@
+name: Release
+
+# GitHub Actions version of .pipelines/1espt-release.yml. Code signing is left
+# out because it needs Microsoft's internal ESRP service: binaries and
+# installers built here are unsigned.
+#
+# Push a tag such as v2026.9.3 to get a draft GitHub release, or start the
+# workflow by hand to only build the artifacts.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  # Needed for panic-immediate-abort and build-std in .cargo/release.toml.
+  RUSTC_BOOTSTRAP: "1"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+            inno_arch: x64os
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+            inno_arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component rust-src --target ${{ matrix.target }}
+          rustup override set $env:RUST_TOOLCHAIN
+
+      - name: Restore Inno Setup
+        run: >-
+          nuget install .pipelines/packages.config
+          -Source https://api.nuget.org/v3/index.json
+          -OutputDirectory .tools
+          -ExcludeVersion
+          -NonInteractive
+
+      - name: Extract version
+        run: |
+          $m = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $m.Success) { throw 'Failed to extract version from Cargo.toml' }
+          "CORE_VERSION=$($m.Groups[1].Value)" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: cargo build --locked --config .cargo/release.toml --release --bin coreutils --target ${{ matrix.target }}
+
+      - name: Package zip and installer
+        run: |
+          $name = "coreutils-$env:CORE_VERSION-${{ matrix.arch }}"
+          $release = "target\${{ matrix.target }}\release"
+          New-Item -ItemType Directory -Force out, "staging\$name" | Out-Null
+
+          Copy-Item "$release\coreutils.exe", "$release\coreutils.pdb" "staging\$name"
+          & "$env:SystemRoot\System32\tar.exe" -c --format=zip -f "out\$name.zip" -C staging $name
+          if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
+
+          & .tools\Tools.InnoSetup\tools\ISCC.exe /Q `
+            "/DAppVersion=$env:CORE_VERSION" `
+            "/DArchitecturesAllowed=${{ matrix.inno_arch }}" `
+            "/DSource=$release\coreutils.exe" `
+            /Oout "/F$name" `
+            coreutils.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coreutils-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --generate-notes

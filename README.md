@@ -46,6 +46,19 @@ Or grab the latest build from our [Release Page](https://github.com/microsoft/co
 > [!WARNING]
 > Using PowerShell aliases will cause binary stream compatibility. Some utilities will not work when piped (e.g. xargs, find, ...)
 
+## `watch`
+
+`watch` runs a command every few seconds and shows its output full screen. It is modeled on the
+procps-ng tool and is implemented in this repository, not in uutils.
+
+```powershell
+watch -n 1 -d dir
+```
+
+The command runs in `cmd.exe`. To watch a PowerShell command, call PowerShell explicitly, for
+example `watch 'pwsh -NoProfile -c Get-Process pwsh'`, or use `-x` to run a program without a shell.
+See `watch --help` for all options.
+
 ## Shell conflicts
 
 > [!NOTE]
